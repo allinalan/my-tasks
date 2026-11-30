@@ -1,0 +1,67 @@
+[
+  {
+    "id": "1764460800000",
+    "name": "Order \"Q&A\" sharpeners & boxes — it's 🔪 time",
+    "pillar": "Cutco",
+    "subcategory": "Supply Orders",
+    "assignee": "",
+    "createdBy": "",
+    "dueDate": "2026-12-03",
+    "urgency": "High",
+    "status": "Not Started",
+    "recurring": false,
+    "frequency": "",
+    "notes": "Tom & Jerry's \"Q&A\" <b>stays text</b> ✨",
+    "createdAt": "2026-11-30T15:00:00.000Z"
+  },
+  {
+    "id": 1764547200000,
+    "name": "Plan weekly check-in",
+    "pillar": "Personal",
+    "subcategory": "Appointments",
+    "assignee": "",
+    "createdBy": "",
+    "dueDate": "2026-12-05",
+    "urgency": "Low",
+    "status": "In Progress",
+    "recurring": true,
+    "frequency": "Weekly",
+    "notes": "",
+    "createdAt": "2026-11-30T16:00:00.000Z"
+  },
+  {
+    "id": "1764633600000",
+    "name": "<img src=x onerror=window.__pwned=1>",
+    "pillar": "Sharp Ninja Academy",
+    "subcategory": "\"><script>window.__pwned=2</script>",
+    "assignee": "Avery Stone 🔪✨ & \"Co\"",
+    "createdBy": "<img src=x onerror=window.__pwned=9>",
+    "dueDate": "<img src=x onerror=window.__pwned='due'>",
+    "urgency": "High\" onmouseover=\"window.__pwned=5\" x=\"",
+    "status": "Completed<img src=x onerror=window.__pwned=6>",
+    "recurring": true,
+    "frequency": "<svg onload=window.__pwned=7>",
+    "notes": "\"><script>window.__pwned=2</script><img src=x onerror=window.__pwned=1> & 'single' \"double\"",
+    "createdAt": "<img src=x onerror=window.__pwned='created'>"
+  },
+  {
+    "id": "1');alert(1);//",
+    "name": "Hostile id: inline handler breakout",
+    "pillar": "Coordinator",
+    "subcategory": "Admin",
+    "status": "Not Started",
+    "urgency": "Medium"
+  },
+  {
+    "id": "\"><img src=x onerror=window.__pwned=4>",
+    "name": "Hostile id: attribute breakout",
+    "pillar": "Cutco",
+    "subcategory": "Marketing",
+    "status": "Not Started"
+  },
+  {
+    "name": "Record with no id",
+    "pillar": "Personal",
+    "status": "Not Started"
+  }
+]
