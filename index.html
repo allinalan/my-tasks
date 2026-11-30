@@ -514,6 +514,17 @@
   }
   .toggle-switch input:checked + .toggle-slider { background: var(--accent); border-color: var(--accent); }
   .toggle-switch input:checked + .toggle-slider:before { transform: translateX(20px); background: #0a0a0f; }
+  .skipped-banner {
+    margin: 0 16px;
+    padding: 10px 14px;
+    background: #2e0a0a;
+    color: var(--critical);
+    border: 1px solid #5a1010;
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+    line-height: 1.4;
+  }
+  .skipped-banner[hidden] { display: none; }
   .freq-select { display: none; }
   .freq-select.show { display: block; }
   @media (max-width: 400px) {
@@ -568,6 +579,8 @@
     <span class="stat-count" id="countCritical">0</span>
   </div>
 </div>
+<!-- SKIPPED RECORDS (records refused by the safe-render checks are counted here, never shown) -->
+<div class="skipped-banner" id="skippedBanner" role="status" hidden></div>
 <!-- TASKS -->
 <div class="tasks-container" id="tasksContainer"></div>
 <!-- ADD MODAL -->
@@ -712,15 +725,93 @@ const SUBCATEGORIES = {
   'Sharp Ninja Academy': ['Admin', 'Mentee', 'Talks'],
   'Coordinator': ['Admin', 'Meetings (Leadership)', 'Supply Orders', 'Discussions']
 };
+/* SAFE-RENDER-CORE:BEGIN (pure functions, no DOM; tests/safe-render.test.mjs loads this block with node:vm) */
+// Task ids are minted by saveTask() as Date.now().toString(): 13 digits today; 10-16 digits allows for
+// any millisecond timestamp from 2001 onward. Anything else (quotes, letters, markup) is refused.
+const TASK_ID_RE = /^[0-9]{10,16}$/;
+const URGENCY_CLASS = { low: 'chip-urgency-low', medium: 'chip-urgency-medium', high: 'chip-urgency-high', critical: 'chip-urgency-critical' };
+const STATUS_CLASS = { 'not started': 'chip-status-not-started', 'in progress': 'chip-status-in-progress', 'completed': 'chip-status-completed' };
+const SHORT_DATE_RE = /^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [1-9][0-9]?$/;
+const RAW_DATE_MAX = 40;
+// Returns the id as a canonical string, or null when it is not an id this page mints.
+// The Apps Script may hand ids back as numbers (a Sheets cell), so safe integers are accepted too.
+function normalizeTaskId(id) {
+  if (typeof id === 'number') {
+    if (!Number.isSafeInteger(id) || id < 0) return null;
+    id = String(id);
+  }
+  if (typeof id !== 'string') return null;
+  return TASK_ID_RE.test(id) ? id : null;
+}
+// Splits remote/local records into ones safe to show and ones refused. Refused records are returned
+// unchanged so the page can keep them in the sheet (syncAll replaces the whole sheet) without rendering them.
+function partitionTasks(data) {
+  if (!Array.isArray(data)) throw new Error('task list is not an array');
+  const valid = [], rejected = [];
+  data.forEach(function(raw) {
+    const id = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? normalizeTaskId(raw.id) : null;
+    if (id === null) { rejected.push(raw); return; }
+    raw.id = id;
+    valid.push(raw);
+  });
+  return { valid: valid, rejected: rejected };
+}
+function textOf(v) {
+  return (v === null || v === undefined) ? '' : String(v);
+}
+function urgencyClassFor(u) {
+  const k = textOf(u).trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(URGENCY_CLASS, k) ? URGENCY_CLASS[k] : '';
+}
+function statusClassFor(st) {
+  const k = textOf(st).trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(STATUS_CLASS, k) ? STATUS_CLASS[k] : '';
+}
+// "Dec 1" style text. The formatted value must match SHORT_DATE_RE; a value that does not parse is
+// returned as plain text (callers only ever put it in textContent), capped at RAW_DATE_MAX characters.
+function formatDate(d) {
+  if (!d) return '';
+  var str = String(d).trim();
+  if (!str) return '';
+  var date = /^\d{4}-\d{2}-\d{2}$/.test(str) ? new Date(str + 'T12:00:00') : new Date(str);
+  if (!isNaN(date.getTime())) {
+    var out = date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    if (SHORT_DATE_RE.test(out)) return out;
+  }
+  return str.length > RAW_DATE_MAX ? str.slice(0, RAW_DATE_MAX - 1) + '…' : str;
+}
+function skippedMessage(n) {
+  if (!n) return '';
+  return '⚠ ' + n + (n === 1 ? ' record was' : ' records were') +
+    ' not shown: invalid task id. ' + (n === 1 ? 'It stays' : 'They stay') + ' in the sheet unchanged.';
+}
+/* SAFE-RENDER-CORE:END */
 let tasks = [];
+let rejectedRecords = [];
+let localReadError = '';
 let currentFilter = 'all';
 let selectedTaskId = null;
+function applyRecords(data) {
+  const parts = partitionTasks(data);
+  tasks = parts.valid;
+  rejectedRecords = parts.rejected;
+}
 function loadLocal() {
   const saved = localStorage.getItem('alanTasks');
-  return saved ? JSON.parse(saved) : [];
+  if (!saved) return [];
+  try {
+    const data = JSON.parse(saved);
+    if (Array.isArray(data)) return data;
+  } catch (e) { /* reported below */ }
+  localReadError = 'The task copy saved on this device could not be read.';
+  return [];
+}
+// Everything the page holds, refused records included, so a sync never deletes rows it did not show.
+function allRecords() {
+  return tasks.concat(rejectedRecords);
 }
 function saveLocal() {
-  localStorage.setItem('alanTasks', JSON.stringify(tasks));
+  localStorage.setItem('alanTasks', JSON.stringify(allRecords()));
 }
 function showSync(msg) {
   const badge = document.getElementById('syncBadge');
@@ -736,18 +827,31 @@ async function syncToSheet() {
       method: 'POST',
       mode: 'no-cors',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'syncAll', tasks })
+      body: JSON.stringify({ action: 'syncAll', tasks: allRecords() })
     });
     showSync('Synced &#x2713;');
   } catch(e) { saveLocal(); }
 }
 async function loadFromSheet() {
-  if (!APPS_SCRIPT_URL) { tasks = loadLocal(); return; }
+  if (!APPS_SCRIPT_URL) { applyRecords(loadLocal()); return; }
   try {
     const res = await fetch(APPS_SCRIPT_URL + '?action=getAll');
     const data = await res.json();
-    tasks = data.map(function(t) { t.id = String(t.id); return t; });
-  } catch(e) { tasks = loadLocal(); }
+    applyRecords(data);
+  } catch(e) { applyRecords(loadLocal()); }
+}
+function updateSkippedBanner() {
+  const banner = document.getElementById('skippedBanner');
+  const msg = [skippedMessage(rejectedRecords.length), localReadError].filter(Boolean).join(' ');
+  banner.textContent = msg;
+  banner.hidden = !msg;
+}
+// Small DOM builder: text always goes in through textContent, never through HTML parsing.
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
 }
 function renderTasks() {
   const container = document.getElementById('tasksContainer');
@@ -756,6 +860,7 @@ function renderTasks() {
   document.getElementById('countInProgress').textContent = tasks.filter(t => t.status === 'In Progress').length;
   document.getElementById('countCompleted').textContent = tasks.filter(t => t.status === 'Completed').length;
   document.getElementById('countCritical').textContent = tasks.filter(t => t.urgency === 'Critical').length;
+  updateSkippedBanner();
   if (filtered.length === 0) {
     container.innerHTML = `<div class="empty-state"><div class="empty-icon">&#x1F4CB;</div><div class="empty-text">No tasks yet. Tap + to add one.</div></div>`;
     return;
@@ -766,52 +871,51 @@ function renderTasks() {
     if (!b.dueDate) return -1;
     return new Date(a.dueDate) - new Date(b.dueDate);
   });
-  let html = '';
+  const frag = document.createDocumentFragment();
   if (currentFilter === 'all') {
     const pillars = ['Personal', 'Cutco', 'Sharp Ninja Academy', 'Coordinator'];
     pillars.forEach(p => {
       const group = sorted.filter(t => t.pillar === p);
       if (group.length === 0) return;
-      html += `<div class="section-header"><span class="section-label">${p}</span><div class="section-line"></div></div>`;
-      group.forEach(t => { html += taskCard(t); });
+      const header = el('div', 'section-header');
+      header.appendChild(el('span', 'section-label', p));
+      header.appendChild(el('div', 'section-line'));
+      frag.appendChild(header);
+      group.forEach(t => { frag.appendChild(taskCard(t)); });
     });
   } else {
-    sorted.forEach(t => { html += taskCard(t); });
+    sorted.forEach(t => { frag.appendChild(taskCard(t)); });
   }
-  container.innerHTML = html;
+  container.replaceChildren(frag);
 }
 function taskCard(t) {
   const isCompleted = t.status === 'Completed';
-  const urgencyClass = t.urgency ? `chip chip-urgency-${t.urgency.toLowerCase()}` : '';
-  const statusClass = t.status ? `chip chip-status-${t.status.toLowerCase().replace(' ', '-')}` : '';
   const dueFormatted = t.dueDate ? formatDate(t.dueDate) : '';
-  return `
-    <div class="task-card ${isCompleted ? 'completed-card' : ''}" data-pillar="${t.pillar}" onclick="openDetail('${t.id}')">
-      <div class="task-top">
-        <div class="task-name">${t.name}</div>
-      </div>
-      <div class="task-meta">
-        ${t.subcategory ? `<span class="chip chip-subcategory">${t.subcategory}</span>` : ''}
-        ${t.assignee ? `<span class="chip chip-assignee">&#x1F464; ${t.assignee}</span>` : ''}
-        ${t.urgency ? `<span class="${urgencyClass}">&#x26A1; ${t.urgency}</span>` : ''}
-        ${t.status ? `<span class="${statusClass}">${t.status}</span>` : ''}
-        ${dueFormatted ? `<span class="chip chip-due">&#x1F4C5; ${dueFormatted}</span>` : ''}
-        ${t.recurring && t.frequency ? `<span class="chip chip-recurring">&#x1F501; ${t.frequency}</span>` : ''}
-      </div>
-      ${t.notes ? `<div class="task-notes">${t.notes}</div>` : ''}
-    </div>`;
+  const card = el('div', 'task-card' + (isCompleted ? ' completed-card' : ''));
+  card.setAttribute('data-pillar', textOf(t.pillar));
+  card.dataset.id = t.id; // already checked by partitionTasks; read back by the click listener below
+  const top = el('div', 'task-top');
+  top.appendChild(el('div', 'task-name', textOf(t.name)));
+  card.appendChild(top);
+  const meta = el('div', 'task-meta');
+  const chip = (cls, text) => meta.appendChild(el('span', cls, text));
+  if (t.subcategory) chip('chip chip-subcategory', textOf(t.subcategory));
+  if (t.assignee) chip('chip chip-assignee', '\u{1F464} ' + textOf(t.assignee));
+  if (t.urgency) chip(('chip ' + urgencyClassFor(t.urgency)).trim(), '\u26A1 ' + textOf(t.urgency));
+  if (t.status) chip(('chip ' + statusClassFor(t.status)).trim(), textOf(t.status));
+  if (dueFormatted) chip('chip chip-due', '\u{1F4C5} ' + dueFormatted);
+  if (t.recurring && t.frequency) chip('chip chip-recurring', '\u{1F501} ' + textOf(t.frequency));
+  card.appendChild(meta);
+  if (t.notes) card.appendChild(el('div', 'task-notes', textOf(t.notes)));
+  return card;
 }
-function formatDate(d) {
-  if (!d) return '';
-  var str = String(d).trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
-    var date = new Date(str + 'T12:00:00');
-  } else {
-    var date = new Date(str);
-  }
-  if (isNaN(date.getTime())) return str;
-  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-}
+// One listener for every card: the id travels in data-id, never inside handler source.
+document.getElementById('tasksContainer').addEventListener('click', function(e) {
+  const card = e.target.closest('.task-card');
+  if (!card || !this.contains(card)) return;
+  const id = normalizeTaskId(card.dataset.id);
+  if (id !== null) openDetail(id);
+});
 function filterPillar(pillar, el) {
   currentFilter = pillar;
   document.querySelectorAll('.pillar-tab').forEach(t => t.classList.remove('active'));
@@ -824,7 +928,7 @@ function updateSubcategories() {
   sub.innerHTML = '<option value="">Select subcategory</option>';
   if (SUBCATEGORIES[pillar]) {
     SUBCATEGORIES[pillar].forEach(s => {
-      sub.innerHTML += `<option>${s}</option>`;
+      sub.appendChild(new Option(s));
     });
   }
 }
@@ -916,29 +1020,33 @@ function openDetail(id) {
   selectedTaskId = id;
   const t = tasks.find(t => t.id === id);
   if (!t) return;
-  document.getElementById('detailTitle').textContent = t.name;
+  document.getElementById('detailTitle').textContent = textOf(t.name);
   ['NS','IP','C'].forEach(s => {
     document.getElementById('statusOpt' + s).className = 'status-opt';
   });
   if (t.status === 'Not Started') document.getElementById('statusOptNS').className = 'status-opt active-not-started';
   if (t.status === 'In Progress') document.getElementById('statusOptIP').className = 'status-opt active-in-progress';
   if (t.status === 'Completed') document.getElementById('statusOptC').className = 'status-opt active-completed';
+  const DASH = '\u2014';
   const items = [
-    ['Pillar', t.pillar || '&#x2014;'],
-    ['Subcategory', t.subcategory || '&#x2014;'],
-    ['Assignee', t.assignee || '&#x2014;'],
-    ['Created By', t.createdBy || '&#x2014;'],
-    ['Due Date', t.dueDate ? formatDate(t.dueDate) : '&#x2014;'],
-    ['Urgency', t.urgency || '&#x2014;'],
-    ['Recurring', t.recurring ? (t.frequency || 'Yes') : 'No'],
-    ['Created', t.createdAt ? formatDate(t.createdAt) : '&#x2014;'],
+    ['Pillar', textOf(t.pillar) || DASH],
+    ['Subcategory', textOf(t.subcategory) || DASH],
+    ['Assignee', textOf(t.assignee) || DASH],
+    ['Created By', textOf(t.createdBy) || DASH],
+    ['Due Date', (t.dueDate ? formatDate(t.dueDate) : '') || DASH],
+    ['Urgency', textOf(t.urgency) || DASH],
+    ['Recurring', t.recurring ? (textOf(t.frequency) || 'Yes') : 'No'],
+    ['Created', (t.createdAt ? formatDate(t.createdAt) : '') || DASH],
   ];
-  document.getElementById('detailGrid').innerHTML = items.map(([l, v]) =>
-    `<div class="detail-item"><div class="detail-item-label">${l}</div><div class="detail-item-value">${v}</div></div>`
-  ).join('');
+  document.getElementById('detailGrid').replaceChildren(...items.map(([l, v]) => {
+    const item = el('div', 'detail-item');
+    item.appendChild(el('div', 'detail-item-label', l));
+    item.appendChild(el('div', 'detail-item-value', v));
+    return item;
+  }));
   const notesBox = document.getElementById('detailNotesBox');
   if (t.notes) {
-    document.getElementById('detailNotes').textContent = t.notes;
+    document.getElementById('detailNotes').textContent = textOf(t.notes);
     notesBox.style.display = 'block';
   } else {
     notesBox.style.display = 'none';
@@ -1045,8 +1153,11 @@ async function pollForUpdates() {
   try {
     const res = await fetch(APPS_SCRIPT_URL + '?action=getAll');
     const data = await res.json();
-    if (JSON.stringify(data) !== JSON.stringify(tasks)) {
-      tasks = data.map(function(t) { t.id = String(t.id); return t; });
+    const parts = partitionTasks(data);
+    if (JSON.stringify(parts.valid) !== JSON.stringify(tasks) ||
+        JSON.stringify(parts.rejected) !== JSON.stringify(rejectedRecords)) {
+      tasks = parts.valid;
+      rejectedRecords = parts.rejected;
       renderTasks();
       showSync('Updated \u2713');
     }
